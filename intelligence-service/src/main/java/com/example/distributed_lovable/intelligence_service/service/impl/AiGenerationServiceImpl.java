@@ -86,18 +86,20 @@ public class AiGenerationServiceImpl implements AiGenerationService {
                 .stream()
                 .chatResponse()
                 .doOnNext(response -> {
-                    String content = response.getResult().getOutput().getText();
+                    if (response.getResult() != null && !response.getResults().isEmpty()) {
+                        String content = response.getResult().getOutput().getText();
 
-                    if (content != null && !content.isEmpty() && endTime.get() == 0) {// first non-empty chunk received
-                        endTime.set(System.currentTimeMillis());
+                        if (content != null && !content.isEmpty() && endTime.get() == 0) {// first non-empty chunk received
+                            endTime.set(System.currentTimeMillis());
+                        }
+
+
+                        if (response.getMetadata().getUsage() != null) {
+                            usageRef.set(response.getMetadata().getUsage());
+                        }
+
+                        fullResponseBuffer.append(content);
                     }
-
-
-                    if(response.getMetadata().getUsage() != null) {
-                        usageRef.set(response.getMetadata().getUsage());
-                    }
-
-                    fullResponseBuffer.append(content);
                 })
                 .doOnComplete(() -> {
 //                    Without the scheduler, this would block the reactive thread, potentially causing performance issues
@@ -112,8 +114,12 @@ public class AiGenerationServiceImpl implements AiGenerationService {
                     log.error("Error during streaming for projectId: {}", projectId, error);
                 })
                 .map(response -> {
-                    String text = response.getResult().getOutput().getText();
-                    return new StreamResponse(text != null ? text : "");
+                    if (response.getResult() != null && !response.getResults().isEmpty()) {
+                        String text = response.getResult().getOutput().getText();
+                        return new StreamResponse(text != null ? text : "");
+                    }
+
+                    return new StreamResponse("");
                 });
     }
 
