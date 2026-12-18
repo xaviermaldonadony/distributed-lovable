@@ -59,6 +59,11 @@ application-local.properties
 application.yaml
 application.yml
 !config-service/src/main/resources/application.yaml
+!account-service/src/main/resources/application.yaml
+!api-gateway/src/main/resources/application.yaml
+!discovery-service/src/main/resources/application.yaml
+!intelligence-service/src/main/resources/application.yaml
+!workspace-service/src/main/resources/application.yaml
 
 # Personal scratch notes
 prog.txt
