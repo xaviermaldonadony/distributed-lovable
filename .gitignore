@@ -58,6 +58,7 @@ application-local.properties
 # Service configs may contain credentials; commit .example files instead
 application.yaml
 application.yml
+!config-service/src/main/resources/application.yaml
 
 # Personal scratch notes
 prog.txt
