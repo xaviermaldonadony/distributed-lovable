@@ -1,6 +1,7 @@
 package com.example.distributed_lovable.api_gateway.config;
 
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.reactive.CorsWebFilter;
 import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource;
@@ -8,6 +9,7 @@ import org.springframework.web.cors.reactive.UrlBasedCorsConfigurationSource;
 import java.util.Arrays;
 import java.util.List;
 
+@Configuration
 public class CorsConfig {
     @Bean
     public CorsWebFilter corsWebFilter() {
@@ -15,6 +17,8 @@ public class CorsConfig {
         corsConfig.setAllowedOrigins(Arrays.asList(
                 "http://luvable.fyi",
                 "http://www.luvable.fyi",
+                "https://luvable.fyi",
+                "https://www.luvable.fyi",
                 "http://localhost:5173"
         ));
         corsConfig.setMaxAge(3600L);
