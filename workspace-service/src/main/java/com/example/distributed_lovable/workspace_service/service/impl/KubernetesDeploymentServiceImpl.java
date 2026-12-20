@@ -32,6 +32,9 @@ public class KubernetesDeploymentServiceImpl implements DeploymentService {
     @Value("${app.preview.proxy-port}")
     private String proxyPort;
 
+    @Value("${app.preview.scheme:https}")
+    private String scheme;
+
     private static final String POOL_LABEL = "status";
     private static final String PROJECT_LABEL = "project-id";
     private static final String IDLE = "idle";
@@ -43,8 +46,8 @@ public class KubernetesDeploymentServiceImpl implements DeploymentService {
 
         // Use default port 80 format logic for clean URLs, or explicit ports for local testing
         String formattedUrl = proxyPort.equals("80")
-                ? "http://" + domain
-                : "http://" + domain + ":" + proxyPort;
+                ? scheme + "://" + domain
+                : scheme + "://" + domain + ":" + proxyPort;
 
         Pod existingPod = findActivePod(projectId);
 
