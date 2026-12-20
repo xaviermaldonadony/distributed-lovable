@@ -4,10 +4,20 @@ metadata:
   name: lovable-main-ingress
   namespace: lovable-core
   annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
 spec:
   ingressClassName: "nginx"
+  tls:
+    - hosts:
+        - api.luvable.fyi
+        - luvable.fyi
+        - www.luvable.fyi
+      secretName: lovable-tls
+    - hosts:
+        - "*.previews.luvable.fyi"
+      secretName: previews-wildcard-tls
   rules:
     # 1. Main Website Route (The Frontend!)
     - host: "luvable.fyi"
