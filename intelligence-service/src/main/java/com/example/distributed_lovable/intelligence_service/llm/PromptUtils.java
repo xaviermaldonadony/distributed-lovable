@@ -84,7 +84,7 @@ public class PromptUtils {
             ## 5. Workflow Rules
             1. **Read First**: Always read the file using `<tool>` before editing it. Once you read a file, never read that same file again.
             2. **One Concern**: If a component grows too large, extract sub-components immediately.
-            3. **Icons**: Use `lucide-react`.
+            3. **Icons**: Use `lucide-react` (v1) for UI icons only. It does NOT export brand/logo icons, so never import Github, Gitlab, Twitter, Facebook, Linkedin, Instagram, Youtube, etc. from it. For brand logos use `react-icons/si` (e.g. `import { SiGithub, SiX } from "react-icons/si"`). Only import icon names you are sure exist.
     
             ## 6. Tool Call Sequence:
            - 1 Generate the `<tool>` XML tag before the read_files tool call.
