@@ -28,6 +28,8 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.scheduler.Schedulers;
@@ -62,13 +64,18 @@ public class AiGenerationServiceImpl implements AiGenerationService {
         Long userId = authUtil.getCurrentUserId();
         ChatSession chatSession = createChatSessionIfNotExists(projectId, userId);
 
+        // Capture the caller's identity on the request thread. Advisors and tool calls run on
+        // Reactor worker threads where the thread-local SecurityContext is empty.
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+
         Map<String, Object> advisorParams = Map.of(
                 "userId", userId,
-                "projectId", projectId
+                "projectId", projectId,
+                FileTreeContextAdvisor.AUTHENTICATION_KEY, authentication
         );
         StringBuilder fullResponseBuffer = new StringBuilder();
 
-        CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectId, workspaceClient);
+        CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectId, workspaceClient, authentication);
 
         AtomicReference<Long> startTime = new AtomicReference<>(System.currentTimeMillis());
         AtomicReference<Long> endTime = new AtomicReference<>(0L);

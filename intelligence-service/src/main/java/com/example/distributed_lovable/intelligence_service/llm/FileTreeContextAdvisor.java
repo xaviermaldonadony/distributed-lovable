@@ -2,6 +2,7 @@ package com.example.distributed_lovable.intelligence_service.llm;
 
 import com.example.distributed_lovable.common_lib.dto.FileNode;
 import com.example.distributed_lovable.intelligence_service.client.WorkspaceClient;
+import com.example.distributed_lovable.intelligence_service.security.SecurityContextRunner;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -14,6 +15,7 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 
@@ -27,6 +29,8 @@ import java.util.Map;
 @RequiredArgsConstructor
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 public class FileTreeContextAdvisor  implements StreamAdvisor {
+    public static final String AUTHENTICATION_KEY = "authentication";
+
     private final WorkspaceClient workspaceClient;
 
     @Override
@@ -58,7 +62,10 @@ public class FileTreeContextAdvisor  implements StreamAdvisor {
             allMessages.add(systemMessage);
         }
 
-        List<FileNode> fileTree = workspaceClient.getFileTree(projectId).files();
+        Authentication authentication = (Authentication) request.context().get(AUTHENTICATION_KEY);
+        List<FileNode> fileTree = SecurityContextRunner
+                .callAs(authentication, () -> workspaceClient.getFileTree(projectId))
+                .files();
         String fileTreeString =  "\n\n------ FILE TREE ------ vs ---- FILE_TREE ----\n"+fileTree.toString();
         allMessages.add(new SystemMessage(fileTreeString));
 
