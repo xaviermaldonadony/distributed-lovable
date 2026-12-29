@@ -38,6 +38,7 @@ It is the microservice version of an earlier [Spring Boot monolith](https://gith
 ```mermaid
 flowchart TB
     user(["Browser"])
+    nginx["Nginx ingress<br/>HTTPS"]
     web["Frontend<br/>React"]
     gw["API Gateway<br/>:8080"]
     proxy["Preview proxy<br/>Node.js"]
@@ -55,9 +56,10 @@ flowchart TB
     stripe["Stripe"]
     llm["OpenRouter<br/>LLM"]
 
-    user --> web
-    user -->|"API calls + JWT"| gw
-    user -->|"preview URL"| proxy
+    user --> nginx
+    nginx -->|"luvable.fyi"| web
+    nginx -->|"api.luvable.fyi"| gw
+    nginx -->|"*.previews.luvable.fyi"| proxy
 
     gw --> acc
     gw --> ws
@@ -82,9 +84,11 @@ flowchart TB
     minio -->|"sync files"| pods
 ```
 
+This is the deployed setup. Nginx handles HTTPS and routes by address, and the API gateway checks the JWT and routes each API call to a service.
+
 The gateway and the account, workspace and intelligence services load their settings from `config-service`. Services find each other through Eureka locally and through Kubernetes DNS in the cluster.
 
-Configuration lives in a separate private Git repo, which `config-service` reads and serves to the other services. [Running locally](#running-locally) lists the settings you need to create your own.
+Configuration lives in a separate private Git repo, which `config-service` reads and serves to the other services. [Local setup](docs/local-setup.md) lists the settings you need to create your own.
 
 | Module | Responsibility | Built with |
 | --- | --- | --- |
@@ -137,114 +141,7 @@ Later AI edits reach the running preview through the same file sync.
 
 ## Data model
 
-Each service owns its own database. Dotted lines are references by ID across services, with no foreign key.
-
-```mermaid
-erDiagram
-    USERS ||--o{ SUBSCRIPTION : has
-    PLAN ||--o{ SUBSCRIPTION : "is used by"
-    PROJECTS ||--o{ PROJECT_MEMBERS : has
-    PROJECTS ||--o{ PROJECT_FILES : contains
-    CHAT_SESSIONS ||--o{ CHAT_MESSAGES : contains
-    CHAT_MESSAGES ||--o{ CHAT_EVENTS : "is split into"
-    USERS ||..o{ PROJECT_MEMBERS : "joins as"
-    USERS ||..o{ CHAT_SESSIONS : starts
-    USERS ||..o{ USAGE_LOGS : "is metered by"
-    PROJECTS ||..o{ CHAT_SESSIONS : "is discussed in"
-
-    USERS {
-        bigint id PK
-        string username
-        string password
-        string name
-        string stripe_customer_id UK
-        timestamp created_at
-        timestamp updated_at
-        timestamp deleted_at
-    }
-    PLAN {
-        bigint id PK
-        string name
-        string stripe_price_id UK
-        int max_projects
-        int max_tokens_per_day
-        int max_preview
-        boolean unlimited_ai
-        boolean active
-    }
-    SUBSCRIPTION {
-        bigint id PK
-        bigint user_id FK
-        bigint plan_id FK
-        string status
-        string stripe_subscription_id
-        timestamp current_period_start
-        timestamp current_period_end
-        boolean cancel_at_period_end
-        timestamp created_at
-        timestamp updated_at
-    }
-    PROJECTS {
-        bigint id PK
-        string name
-        boolean is_public
-        timestamp created_at
-        timestamp updated_at
-        timestamp deleted_at
-    }
-    PROJECT_MEMBERS {
-        bigint project_id PK, FK
-        bigint user_id PK
-        string project_role "OWNER, EDITOR, VIEWER"
-        timestamp invited_at
-        timestamp accepted_at
-    }
-    PROJECT_FILES {
-        bigint id PK
-        bigint project_id FK
-        string path
-        string minio_object_key
-        timestamp created_at
-        timestamp updated_at
-    }
-    PROCESSED_EVENTS {
-        string saga_id PK
-        timestamp processed_at
-    }
-    CHAT_SESSIONS {
-        bigint project_id PK
-        bigint user_id PK
-        timestamp created_at
-        timestamp updated_at
-        timestamp deleted_at
-    }
-    CHAT_MESSAGES {
-        bigint id PK
-        bigint project_id FK
-        bigint user_id FK
-        string role
-        text content
-        int tokens_used
-        timestamp created_at
-    }
-    CHAT_EVENTS {
-        bigint id PK
-        bigint chat_message_id FK
-        string type "THOUGHT, MESSAGE, FILE_EDIT, TOOL_LOG"
-        int sequence_order
-        text content
-        string file_path
-        text metadata
-        string saga_id
-        string status "PENDING, CONFIRMED, FAILED"
-    }
-    USAGE_LOGS {
-        bigint id PK
-        bigint user_id "unique with date"
-        date date
-        int tokens_used
-    }
-```
+Each service owns its own database. See the [entity diagram](docs/data-model.md) for columns and relationships.
 
 | Service | Tables |
 | --- | --- |
@@ -263,92 +160,16 @@ erDiagram
 | Infrastructure | Docker, Jib, Kubernetes (GKE Autopilot), ingress-nginx, cert-manager, GitHub Actions |
 | Frontend | React 18, TypeScript, Vite, Tailwind CSS, shadcn/ui |
 
-## API overview
+## Developer docs
 
-All requests go through the gateway. Every route below except signup and login needs an `Authorization: Bearer <token>` header.
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `POST` | `/api/v1/account/auth/signup`, `/api/v1/account/auth/login` | Get a JWT |
-| `GET` | `/api/v1/account/api/me/subscription` | Current subscription |
-| `POST` | `/api/v1/account/api/payments/checkout` | Start a Stripe checkout |
-| `GET`, `POST` | `/api/v1/workspace/projects` | List or create projects |
-| `GET`, `PATCH`, `DELETE` | `/api/v1/workspace/projects/{id}` | Read, rename or delete a project |
-| `POST` | `/api/v1/workspace/projects/{id}/deploy` | Start a preview |
-| `GET` | `/api/v1/workspace/projects/{id}/files` | File tree |
-| `GET`, `POST` | `/api/v1/workspace/projects/{id}/members` | List or invite members |
-| `POST` | `/api/v1/intelligence/chat/stream` | Chat with the AI (server-sent events) |
-| `GET` | `/api/v1/intelligence/chat/projects/{id}` | Chat history |
-
-## Running locally
-
-### Prerequisites
-
-- JDK 21 and Node.js 20+ (Maven is included through `./mvnw`)
-- PostgreSQL, Kafka, Redis and MinIO
-- An [OpenRouter](https://openrouter.ai) API key and a Stripe test account
-- A Kubernetes cluster, only if you want previews
-
-### 1. Create a configuration repo
-
-`config-service` reads settings from a private Git repo, so you need your own. It holds `application.yml` for shared settings and one file per service, such as `account-service.yml`.
-
-| File | Settings |
-| --- | --- |
-| `application.yml` | `jwt.secret-key`, `spring.kafka.*`, `eureka.client.*`, `app.frontend.url`, `app.preview.*` |
-| `api-gateway.yml` | `server.port`, gateway routes, `app.security.public-routes` |
-| `account-service.yml` | `server.*`, `spring.datasource.*`, `stripe.api.key`, `stripe.webhook.secret` |
-| `workspace-service.yml` | `server.*`, `spring.datasource.*`, `spring.data.redis.*`, `minio.*` |
-| `intelligence-service.yml` | `server.*`, `spring.datasource.*`, `spring.ai.openai.*` |
-
-The services expect the context paths `/account`, `/workspace` and `/intelligence`.
-
-Set these variables in the terminals that run the services:
-
-| Variable | Used by |
-| --- | --- |
-| `SPRING_CLOUD_CONFIG_SERVER_GIT_URI` | `config-service`: your configuration repo |
-| `GIT_USERNAME`, `GIT_PASSWORD` | `config-service`: access to that repo |
-| `OPENROUTER_API_KEY` | `intelligence-service`, if your config refers to it |
-
-### 2. Prepare storage
-
-- Create one PostgreSQL database per service. Tables are created on startup if you set `spring.jpa.hibernate.ddl-auto: update`.
-- In MinIO, create the buckets `projects` and `starter-projects`.
-- Upload a React + Vite starter to `starter-projects/react-vite-tailwind-daisyui-starter/`. New projects are copied from it.
-
-### 3. Start the backend
-
-```bash
-# Shared library, needed by the three domain services
-(cd common-lib && ./mvnw install)
-```
-
-Then start each service in its own terminal, in this order:
-
-```bash
-cd discovery-service && ./mvnw spring-boot:run     # :8761
-cd config-service && ./mvnw spring-boot:run        # :8888
-cd account-service && ./mvnw spring-boot:run
-cd workspace-service && ./mvnw spring-boot:run
-cd intelligence-service && ./mvnw spring-boot:run
-cd api-gateway && ./mvnw spring-boot:run
-```
-
-### 4. Start the frontend
-
-```bash
-git clone https://github.com/xaviermaldonadony/project-companion
-cd project-companion
-npm install
-VITE_API_URL=http://localhost:8080 npm run dev     # :5173
-```
+- [Local setup](docs/local-setup.md): configuration, storage and how to start each service
+- [API overview](docs/api.md): the main endpoints
+- [Data model](docs/data-model.md): entity diagram
+- [GKE runbook](docs/gke-runbook.md): create, pause or rebuild the cluster
 
 ## Deployment
 
 The [`k8s`](k8s) folder contains the manifests for the services, databases, preview pods, network policies and HTTPS ingress. Pushing a change to a deployed service on `main` builds its image, pushes it to Docker Hub and rolls it out to GKE.
-
-To create, pause or rebuild the cluster, see the [GKE runbook](docs/gke-runbook.md).
 
 ## Current limitations
 
