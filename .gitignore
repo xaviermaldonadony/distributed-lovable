@@ -69,6 +69,10 @@ application.yml
 prog.txt
 prog.text
 
+# Local reference diagrams (outdated; the README has the current ones)
+/Distributed Lovable Architecture.pdf
+/Lovable_clone_ER_Diagram.png
+
 # ---------------------------------------------------------------------------
 # OS / tooling noise
 # ---------------------------------------------------------------------------

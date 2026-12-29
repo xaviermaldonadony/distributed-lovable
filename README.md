@@ -1,248 +1,191 @@
 # Distributed Lovable
 
-A microservices take on [Spring Lovable Clone](https://github.com/xaviermaldonadony/spring-lovable-clone) — an AI-powered app builder inspired by Lovable.
+**An AI app builder, built as Spring Boot microservices.** Describe an app in chat, watch the AI write the React code, and open it running at its own preview URL.
 
-This repository is the **microservice version of the original monolith**. The goal is to take the working single-application codebase and split it into independently deployable services with centralized configuration, service discovery, and a single API entry point.
+![Java 21](https://img.shields.io/badge/Java-21-orange)
+![Spring Boot 4.1](https://img.shields.io/badge/Spring_Boot-4.1-6DB33F)
+![Spring Cloud 2025.1](https://img.shields.io/badge/Spring_Cloud-2025.1-6DB33F)
+![Kafka](https://img.shields.io/badge/Apache_Kafka-events-231F20)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-GKE-326CE5)
 
-> **Status:** work in progress. Modules are being migrated from the monolith one service at a time, so not every feature is wired up yet.
+Inspired by [Lovable](https://lovable.dev). I built this by following Anuj Kumar Sharma's Coding Shuttle cohort, so the original design is his. See [Credits](#credits).
 
-## Relationship to the monolith
+It is the microservice version of an earlier [Spring Boot monolith](https://github.com/xaviermaldonadony/spring-lovable-clone).
 
-| Repository | Description |
-| --- | --- |
-| [spring-lovable-clone](https://github.com/xaviermaldonadony/spring-lovable-clone) | The original Spring Boot monolith. Contains the full feature set and is the source of truth for behavior. |
-| **distributed-lovable** (this repo) | Microservice refactor of the same application. Same domain, split across services. |
+<!-- DEMO VIDEO: add the recording or GIF here -->
+
+> **Demo:** the app was deployed on Google Kubernetes Engine at `luvable.fyi`. It is currently offline to save hosting costs. A video walkthrough is coming.
+
+## What it does
+
+- **Build by chatting.** The AI's response streams to the browser as it is generated.
+- **Work on real code.** The AI sees the project's file tree and reads the files it needs before editing them.
+- **Preview the result.** Each deployed project runs in its own Kubernetes pod with its own URL.
+- **Collaborate.** Invite people to a project as an editor or viewer.
+- **Subscribe.** Plans and billing run through Stripe Checkout and its customer portal.
+
+## Engineering highlights
+
+- **Event-driven file storage.** AI file edits travel over Kafka. Each edit is tracked as `PENDING`, then `CONFIRMED` or `FAILED`, and duplicate messages are detected by ID.
+- **Warm preview pods.** A pool of idle pods is kept ready. Claiming one changes its label, so Kubernetes starts a replacement automatically.
+- **Isolated previews.** Network policies keep generated apps away from internal services, apart from the file storage they sync from.
+- **Authentication across services.** The gateway validates each JWT, and every service verifies it again. Calls between services carry the user's token.
+- **Identity on reactive threads.** AI tool calls run on threads that have no Spring Security context, which caused 403 errors mid-stream. [`SecurityContextRunner`](intelligence-service/src/main/java/com/example/distributed_lovable/intelligence_service/security/SecurityContextRunner.java) passes the caller's identity to them.
+- **Automated deployment.** GitHub Actions builds and deploys only the service that changed, and signs in to Google Cloud without stored keys.
 
 ## Architecture
 
+```mermaid
+flowchart TB
+    user(["Browser"])
+    nginx["Nginx ingress<br/>HTTPS"]
+    web["Frontend<br/>React"]
+    gw["API Gateway<br/>:8080"]
+    proxy["Preview proxy<br/>Node.js"]
+
+    acc["Account service<br/>:9050"]
+    ws["Workspace service<br/>:9020"]
+    ai["Intelligence service<br/>:9030"]
+
+    kafka{{"Kafka"}}
+    pg[("PostgreSQL<br/>one database per service")]
+    minio[("MinIO<br/>project files")]
+    redis[("Redis<br/>preview routes")]
+    pods["Preview pods<br/>Vite dev server"]
+
+    stripe["Stripe"]
+    llm["OpenRouter<br/>LLM"]
+
+    user --> nginx
+    nginx -->|"luvable.fyi"| web
+    nginx -->|"api.luvable.fyi"| gw
+    nginx -->|"*.previews.luvable.fyi"| proxy
+
+    gw --> acc
+    gw --> ws
+    gw --> ai
+
+    ws -->|"Feign: plan, users"| acc
+    ai -->|"Feign: files, permissions"| ws
+    ai <-->|"file edits / results"| kafka
+    kafka <--> ws
+
+    acc --> stripe
+    ai --> llm
+    acc --> pg
+    ws --> pg
+    ai --> pg
+    ws --> minio
+    ws -->|"claim and start"| pods
+    ws -->|"register route"| redis
+
+    proxy -->|"look up route"| redis
+    proxy --> pods
+    minio -->|"sync files"| pods
 ```
-                        ┌──────────────────┐
-      clients ────────▶ │    api-gateway   │
-                        └────────┬─────────┘
-                                 │
-        ┌────────────────────────┼──────────────────────────┐
-        ▼                        ▼                          ▼
-┌────────────────┐      ┌─────────────────┐       ┌────────────────────┐
-│ account-service│      │ workspace-service│      │ intelligence-service│
-│ auth, users,   │      │ projects,        │      │ AI chat and code    │
-│ plans, billing │      │ collaboration    │      │ generation          │
-└───────┬────────┘      └────────┬─────────┘       └─────────┬──────────┘
-        └───────────────┬────────┴───────────────────────────┘
-                        ▼
-              ┌────────────────────┐
-              │     common-lib     │  shared DTOs, enums, errors,
-              │   (shared JAR)     │  JWT security, Feign clients
-              └────────────────────┘
 
-  config-service    → centralized configuration
-  discovery-service → service registry (Eureka)
+This is the deployed setup. Nginx handles HTTPS and routes by address, and the API gateway checks the JWT and routes each API call to a service.
+
+The gateway and the account, workspace and intelligence services load their settings from `config-service`. Services find each other through Eureka locally and through Kubernetes DNS in the cluster.
+
+Configuration lives in a separate private Git repo, which `config-service` reads and serves to the other services. [Local setup](docs/local-setup.md) lists the settings you need to create your own.
+
+| Module | Responsibility | Built with |
+| --- | --- | --- |
+| [`api-gateway`](api-gateway) | Single entry point: routing, JWT validation, CORS | Spring Cloud Gateway (WebFlux) |
+| [`account-service`](account-service) | Signup, login, plans, subscriptions | Spring Security, Stripe |
+| [`workspace-service`](workspace-service) | Projects, members, files, previews | MinIO, Redis, Fabric8 Kubernetes client |
+| [`intelligence-service`](intelligence-service) | AI chat, code generation, token usage | Spring AI, server-sent events |
+| [`config-service`](config-service) | Central configuration from a Git repo | Spring Cloud Config |
+| [`discovery-service`](discovery-service) | Service registry for local development | Netflix Eureka |
+| [`common-lib`](common-lib) | Shared DTOs, events, errors, JWT security | Spring Boot auto-configuration |
+| [`k8s/proxy`](k8s/proxy) | Sends each preview URL to the right pod | Node.js, Redis |
+
+## How it works
+
+### From prompt to saved code
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant I as Intelligence service
+    participant W as Workspace service
+    participant L as LLM
+    participant K as Kafka
+    participant M as MinIO
+
+    U->>I: Send prompt
+    I->>W: Check edit permission, get file tree
+    I->>L: Prompt + file tree
+    L-->>I: Request files to read
+    I->>W: Read files
+    I->>L: File contents
+    L-->>I: Stream response
+    I-->>U: Stream to browser
+    I->>K: Publish each file edit
+    K->>W: Deliver edit
+    W->>M: Save file
+    W->>K: Publish result
+    K->>I: Mark CONFIRMED or FAILED
 ```
 
-## Services
+### From saved code to live preview
 
-| Module | Responsibility |
+1. `workspace-service` claims an idle pod and labels it with the project ID.
+2. The pod copies the project's files from MinIO and keeps watching for changes.
+3. The pod installs dependencies and starts a Vite dev server.
+4. The pod's address is stored in Redis under the preview hostname for six hours.
+5. The preview proxy looks up the hostname and forwards HTTP and WebSocket traffic to the pod.
+
+Later AI edits reach the running preview through the same file sync.
+
+## Data model
+
+Each service owns its own database. See the [entity diagram](docs/data-model.md) for columns and relationships.
+
+| Service | Tables |
 | --- | --- |
-| `api-gateway` | Single entry point for clients. Routes requests to the backing services (Spring Cloud Gateway, reactive stack). |
-| `config-service` | Centralized configuration for all services (Spring Cloud Config). |
-| `discovery-service` | Service registry and lookup (Netflix Eureka). |
-| `account-service` | Signup/login, JWT authentication, user profiles, plans, usage limits, and Stripe subscriptions. |
-| `workspace-service` | Projects/workspaces, membership, roles, and permissions. |
-| `intelligence-service` | AI features: chat, code generation, and OpenAI integration via Spring AI. |
-| `common-lib` | Shared library: DTOs, enums, error handling, JWT security filter, and shared configuration. |
+| Account | `users`, `plan`, `subscription` |
+| Workspace | `projects`, `project_members`, `project_files`, `processed_events` |
+| Intelligence | `chat_sessions`, `chat_messages`, `chat_events`, `usage_logs` |
 
 ## Tech stack
 
-- **Java 21**
-- **Spring Boot 4.1.x**
-- **Spring Cloud 2025.1.x** — Gateway, Config, Eureka, OpenFeign
-- **Spring AI** — OpenAI model integration
-- **Spring Security + JWT** (`jjwt`)
-- **Spring Data JPA + PostgreSQL**
-- **Stripe** for payments/subscriptions
-- **Lombok**, **MapStruct**
-- **Maven** (each module ships with the Maven wrapper)
+| Area | Technologies |
+| --- | --- |
+| Backend | Java 21, Spring Boot 4.1, Spring Cloud 2025.1, Spring Security, Spring Data JPA, OpenFeign, MapStruct, Lombok |
+| AI | Spring AI 2.0, with models served through OpenRouter's OpenAI-compatible API |
+| Data and messaging | PostgreSQL, Apache Kafka, Redis, MinIO |
+| Payments | Stripe |
+| Infrastructure | Docker, Jib, Kubernetes (GKE Autopilot), ingress-nginx, cert-manager, GitHub Actions |
+| Frontend | React 18, TypeScript, Vite, Tailwind CSS, shadcn/ui |
 
-## Repository layout
+## Developer docs
 
-```
-distributed-lovable/
-├── account-service/
-├── api-gateway/
-├── common-lib/
-├── config-service/
-├── discovery-service/
-├── intelligence-service/
-└── workspace-service/
-```
+- [Local setup](docs/local-setup.md): configuration, storage and how to start each service
+- [API overview](docs/api.md): the main endpoints
+- [Data model](docs/data-model.md): entity diagram
+- [GKE runbook](docs/gke-runbook.md): create, pause or rebuild the cluster
 
-Each module is a standalone Maven project. There is intentionally **no parent/aggregator `pom.xml`** yet, so modules are built individually.
+## Deployment
 
-## Prerequisites
+The [`k8s`](k8s) folder contains the manifests for the services, databases, preview pods, network policies and HTTPS ingress. Pushing a change to a deployed service on `main` builds its image, pushes it to Docker Hub and rolls it out to GKE.
 
-- JDK 21
-- Docker (for PostgreSQL and other backing services as they are added)
-- No global Maven install required — use the included `./mvnw`
+## Current limitations
 
-## Getting started
+- Token usage is recorded per user, but the daily limit is not enforced yet.
+- Automated tests only check that each service starts.
+- Kafka, PostgreSQL, Redis and MinIO each run as a single instance.
 
-### 1. Build and install the shared library
+## Credits
 
-Every service depends on `common-lib`, so install it into your local Maven repository first:
+This project was designed by Anuj Kumar Sharma and taught in his Coding Shuttle cohort, including how to deploy it. I built the backend and infrastructure by following along.
 
-```bash
-cd common-lib
-./mvnw install
-```
+He also created the frontend, [project-companion](https://github.com/xaviermaldonadony/project-companion), using Lovable.
 
-### 2. Start the infrastructure services
+What I did beyond the cohort:
 
-In separate terminals:
-
-```bash
-cd config-service && ./mvnw spring-boot:run
-cd discovery-service && ./mvnw spring-boot:run
-```
-
-### 3. Start the application services
-
-Once config and discovery are up, start the domain services and the gateway:
-
-```bash
-cd account-service && ./mvnw spring-boot:run
-cd workspace-service && ./mvnw spring-boot:run
-cd intelligence-service && ./mvnw spring-boot:run
-cd api-gateway && ./mvnw spring-boot:run
-```
-
-Requests should go through the gateway rather than calling individual services directly.
-
-## Configuration
-
-Each service reads `src/main/resources/application.yaml` for its name and settings. Keep real credentials out of Git and pass them as environment variables (or local, git-ignored config files):
-
-| Property | Environment variable | Used by |
-| --- | --- | --- |
-| `jwt.secret-key` | `JWT_SECRET_KEY` | `common-lib`, all services |
-| `stripe.api.secret-key` | `STRIPE_API_SECRET_KEY` | `account-service` |
-| `spring.ai.openai.api-key` | `SPRING_AI_OPENAI_API_KEY` | `intelligence-service` |
-
-The root `.gitignore` excludes IDE files, build output, logs, `.env` files, and local configuration overrides.
-
-## Pause and rebuild the GKE cluster
-
-Production runs on GKE Autopilot (`lovable-me-cluster`, `us-central1`, project `lovable-me-514601`) at `luvable.fyi`. Autopilot bills per running pod, so a running cluster costs roughly $100/month. To pause the project, tear the cluster down and rebuild it from this runbook.
-
-> The default `gcloud` project on the dev machine may differ. Always pass `--project lovable-me-514601`.
-
-### What lives outside this repo
-
-| Item | Where | Notes |
-| --- | --- | --- |
-| App secrets | `k8s/.env` (git-ignored), password manager | Template: `k8s/.env-example` |
-| Porkbun API keys | `k8s/.env`, password manager | Porkbun dashboard, Account, API Access. Enable API access on `luvable.fyi` |
-| cert-manager | installed by hand | v1.22.0 |
-| ingress-nginx | installed by hand | controller v1.8.1 |
-| porkbun-webhook | Helm chart 0.1.5 | `groupName=porkbun.acme.luvable.fyi` |
-| DNS records | Porkbun | The LB IP is ephemeral, so A records change on every rebuild |
-| CI secrets | GitHub Actions | `GCP_CLUSTER`, `GCP_ZONE`, `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `DOCKERHUB_*` |
-| Images | Docker Hub `xaviermaldonadony/lovable-*` | Survive a teardown |
-
-Recreate the cluster with the **same name and region** so the CI secrets stay valid.
-
-### Porkbun API keys (add or rotate)
-
-The keys live in a Kubernetes secret, never in the repo. The RBAC in `k8s/infra/porkbun-rbac.yaml` only allows the webhook's service account to `get` the secret named `porkbun-api-credentials` in `cert-manager`. It contains no keys and does not change when keys rotate.
-
-1. In Porkbun, create a key pair (Account, API Access) and enable API access on `luvable.fyi`.
-2. Put the values in `k8s/.env` as `PORKBUN_API_KEY` and `PORKBUN_SECRET_KEY`.
-3. Create or update the secret. This form also works for rotation:
-   ```bash
-   set -a; source k8s/.env; set +a
-   kubectl -n cert-manager create secret generic porkbun-api-credentials \
-     --from-literal=api-key="$PORKBUN_API_KEY" --from-literal=secret-key="$PORKBUN_SECRET_KEY" \
-     --dry-run=client -o yaml | kubectl apply -f -
-   ```
-4. Apply the RBAC: `kubectl apply -f k8s/infra/porkbun-rbac.yaml`
-5. Install the webhook (first time only), then apply the issuer:
-   ```bash
-   git clone https://github.com/mdonoughe/porkbun-webhook   # outside this repo
-   helm install porkbun-webhook <clone>/deploy/porkbun-webhook \
-     -n cert-manager --set groupName=porkbun.acme.luvable.fyi
-   kubectl apply -f k8s/infra/cert-manager-issuer.yaml
-   ```
-
-Rotation is step 3 only. The webhook reads the secret on each challenge, so there is nothing to redeploy. Delete the old key in Porkbun afterwards.
-
-Cautions: commands containing keys land in shell history (clear the line). Keep the real keys in a password manager too, because the cluster secret disappears with the cluster. If you later want secrets managed without typing commands, use Google Secret Manager with External Secrets Operator.
-
-### Full teardown
-
-1. Back up secrets. Print them and store them in a password manager (never commit):
-   ```bash
-   kubectl -n lovable-core get secret app-secrets -o json \
-     | jq -r '.data | to_entries[] | "\(.key)=\(.value | @base64d)"'
-   kubectl -n cert-manager get secret porkbun-api-credentials -o json \
-     | jq -r '.data | to_entries[] | "\(.key)=\(.value | @base64d)"'
-   ```
-   Confirm `k8s/.env` has every key from `k8s/.env-example`.
-2. Delete the load balancer first so GCP releases the forwarding rule: `kubectl delete ns ingress-nginx`
-3. Delete the workloads and disks: `kubectl delete ns lovable-core lovable-previews`
-4. Delete the cluster:
-   ```bash
-   gcloud container clusters delete lovable-me-cluster --region us-central1 --project lovable-me-514601
-   ```
-5. Check for leftovers (all should be empty), then confirm in Billing the next day:
-   ```bash
-   gcloud compute disks list --project lovable-me-514601
-   gcloud compute forwarding-rules list --project lovable-me-514601
-   gcloud compute addresses list --project lovable-me-514601
-   ```
-
-Data in Postgres, MinIO, Kafka and Redis is lost. Re-seed the MinIO starter project from your backup after rebuilding.
-
-### Rebuild
-
-1. Create the cluster and fetch credentials:
-   ```bash
-   gcloud container clusters create-auto lovable-me-cluster --region us-central1 --project lovable-me-514601
-   gcloud container clusters get-credentials lovable-me-cluster --region us-central1 --project lovable-me-514601
-   ```
-2. Install cert-manager and ingress-nginx (versions above; confirm the URLs before use):
-   ```bash
-   kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.22.0/cert-manager.yaml
-   kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.8.1/deploy/static/provider/cloud/deploy.yaml
-   ```
-3. Namespaces and shared config: `kubectl apply -f k8s/infra/namespaces.yaml`
-4. App secrets, without the Porkbun lines:
-   ```bash
-   grep -v '^PORKBUN_' k8s/.env > "$TMPDIR/app.env"
-   kubectl -n lovable-core create secret generic app-secrets --from-env-file="$TMPDIR/app.env"
-   rm "$TMPDIR/app.env"
-   ```
-5. Porkbun secret, RBAC, webhook and issuer: see "Porkbun API keys", steps 3 to 5.
-6. Stateful services, then apps, then networking:
-   ```bash
-   kubectl apply -f k8s/stateful/
-   kubectl apply -f k8s/services/ -f k8s/proxy/proxy-deployment.yaml
-   kubectl apply -f k8s/infra/core-network-policies.yaml -f k8s/infra/preview-network-policies.yaml \
-     -f k8s/infra/runner-pool.yaml -f k8s/infra/ingress.yaml
-   ```
-7. Get the new IP with `kubectl -n ingress-nginx get svc ingress-nginx-controller` and point the Porkbun A records at it: `luvable.fyi`, `www`, `api` and `*.previews`.
-8. Wait for certificates (`kubectl get certificate -A`), then smoke-test https://luvable.fyi.
-
-### Future: scale to zero instead of teardown
-
-Keeps the cluster, disks, data and certs. Resume takes minutes. You still pay the load balancer, disks, and the cluster fee (which the one-free-cluster monthly credit normally offsets).
-
-```bash
-# pause
-kubectl -n lovable-core scale deploy --all --replicas=0
-kubectl -n lovable-core scale statefulset --all --replicas=0
-# resume: start statefulsets first, then deployments, with --replicas=1 (or the original counts)
-```
-
-## Migration notes
-
-- Feature behavior is ported from the monolith, not reinvented.
-- Shared code that was previously internal to the monolith now lives in `common-lib`.
-- Cross-service calls are expected to go through service discovery and the gateway as the migration progresses.
+- **Custom domain and HTTPS.** I bought `luvable.fyi` and moved the app from HTTP to HTTPS. Previews needed a wildcard certificate, which I set up with cert-manager, Let's Encrypt and DNS validation through Porkbun.
+- **Fixing what HTTPS broke.** The switch broke several parts of the app, including the pod previews. I updated the preview URLs to use HTTPS and the gateway to accept requests from the new HTTPS address.
+- **AI response errors.** I fixed the 403 errors that interrupted AI responses by passing the user's identity to background threads.
+- **Frontend setup.** I added the frontend's production Docker setup and connected it to this API.
