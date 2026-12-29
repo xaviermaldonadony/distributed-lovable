@@ -8,7 +8,7 @@
 ![Kafka](https://img.shields.io/badge/Apache_Kafka-events-231F20)
 ![Kubernetes](https://img.shields.io/badge/Kubernetes-GKE-326CE5)
 
-Inspired by [Lovable](https://lovable.dev). I built this by following Anuj Kumar Sharma's Coding Shuttle cohort, so the original design is his. See [Credits](#credits).
+Inspired by [Lovable](https://lovable.dev). I built this by following Anuj Kumar Sharma's Coding Shuttle cohort, so the original design is his. I then added [my own changes](#what-i-added).
 
 It is the microservice version of an earlier [Spring Boot monolith](https://github.com/xaviermaldonadony/spring-lovable-clone).
 
@@ -22,7 +22,7 @@ It is the microservice version of an earlier [Spring Boot monolith](https://gith
 - **Work on real code.** The AI sees the project's file tree and reads the files it needs before editing them.
 - **Preview the result.** Each deployed project runs in its own Kubernetes pod with its own URL.
 - **Collaborate.** Invite people to a project as an editor or viewer.
-- **Subscribe.** Plans and billing run through Stripe Checkout and its customer portal.
+- **Subscribe.** Plans and subscriptions use a Stripe integration.
 
 ## Engineering highlights
 
@@ -30,8 +30,20 @@ It is the microservice version of an earlier [Spring Boot monolith](https://gith
 - **Warm preview pods.** A pool of idle pods is kept ready. Claiming one changes its label, so Kubernetes starts a replacement automatically.
 - **Isolated previews.** Network policies keep generated apps away from internal services, apart from the file storage they sync from.
 - **Authentication across services.** The gateway validates each JWT, and every service verifies it again. Calls between services carry the user's token.
-- **Identity on reactive threads.** AI tool calls run on threads that have no Spring Security context, which caused 403 errors mid-stream. [`SecurityContextRunner`](intelligence-service/src/main/java/com/example/distributed_lovable/intelligence_service/security/SecurityContextRunner.java) passes the caller's identity to them.
 - **Automated deployment.** GitHub Actions builds and deploys only the service that changed, and signs in to Google Cloud without stored keys.
+
+## What I added
+
+These are the changes I made beyond the cohort. I used Claude to help debug and fix these issues.
+
+**Custom domain and HTTPS.** I bought `luvable.fyi` and moved the app from HTTP to HTTPS, which broke several things, including the pod previews.
+
+- **Cause:** preview links still used HTTP, the gateway didn't accept requests from the HTTPS site, and each preview has its own subdomain, which a normal certificate doesn't cover.
+- **Fix:** I set up a wildcard certificate with cert-manager and DNS validation through Porkbun, then updated the preview links and the gateway.
+
+**AI responses failing with 403 errors.** The AI's file requests ran on background threads that didn't have the user's login, so the workspace service rejected them. I passed the user's identity to those threads with [`SecurityContextRunner`](intelligence-service/src/main/java/com/example/distributed_lovable/intelligence_service/security/SecurityContextRunner.java).
+
+**Frontend deployment.** I added the frontend's production Docker setup and connected it to this API.
 
 ## Architecture
 
@@ -40,51 +52,28 @@ flowchart TB
     user(["Browser"])
     nginx["Nginx ingress<br/>HTTPS"]
     web["Frontend<br/>React"]
-    gw["API Gateway<br/>:8080"]
-    proxy["Preview proxy<br/>Node.js"]
-
-    acc["Account service<br/>:9050"]
-    ws["Workspace service<br/>:9020"]
-    ai["Intelligence service<br/>:9030"]
-
+    gw["API gateway"]
+    acc["Account service<br/>users, billing"]
+    ai["Intelligence service<br/>AI chat"]
+    ws["Workspace service<br/>projects, files"]
     kafka{{"Kafka"}}
-    pg[("PostgreSQL<br/>one database per service")]
-    minio[("MinIO<br/>project files")]
-    redis[("Redis<br/>preview routes")]
-    pods["Preview pods<br/>Vite dev server"]
-
-    stripe["Stripe"]
-    llm["OpenRouter<br/>LLM"]
+    pods["Preview pods<br/>running apps"]
 
     user --> nginx
-    nginx -->|"luvable.fyi"| web
-    nginx -->|"api.luvable.fyi"| gw
-    nginx -->|"*.previews.luvable.fyi"| proxy
-
+    nginx --> web
+    nginx --> gw
+    nginx -->|"preview URLs"| pods
     gw --> acc
-    gw --> ws
     gw --> ai
-
-    ws -->|"Feign: plan, users"| acc
-    ai -->|"Feign: files, permissions"| ws
-    ai <-->|"file edits / results"| kafka
-    kafka <--> ws
-
-    acc --> stripe
-    ai --> llm
-    acc --> pg
-    ws --> pg
-    ai --> pg
-    ws --> minio
-    ws -->|"claim and start"| pods
-    ws -->|"register route"| redis
-
-    proxy -->|"look up route"| redis
-    proxy --> pods
-    minio -->|"sync files"| pods
+    gw --> ws
+    ai -->|"file edits"| kafka
+    kafka --> ws
+    ws -->|"starts"| pods
 ```
 
-This is the deployed setup. Nginx handles HTTPS and routes by address, and the API gateway checks the JWT and routes each API call to a service.
+This is a simplified view of the deployed setup. The [detailed diagram](docs/architecture.md) adds the databases, storage, external services and preview routing.
+
+Nginx handles HTTPS and routes by address, and the API gateway checks the JWT and routes each API call to a service.
 
 The gateway and the account, workspace and intelligence services load their settings from `config-service`. Services find each other through Eureka locally and through Kubernetes DNS in the cluster.
 
@@ -162,6 +151,7 @@ Each service owns its own database. See the [entity diagram](docs/data-model.md)
 
 ## Developer docs
 
+- [Architecture](docs/architecture.md): detailed diagram
 - [Local setup](docs/local-setup.md): configuration, storage and how to start each service
 - [API overview](docs/api.md): the main endpoints
 - [Data model](docs/data-model.md): entity diagram
@@ -182,10 +172,3 @@ The [`k8s`](k8s) folder contains the manifests for the services, databases, prev
 This project was designed by Anuj Kumar Sharma and taught in his Coding Shuttle cohort, including how to deploy it. I built the backend and infrastructure by following along.
 
 He also created the frontend, [project-companion](https://github.com/xaviermaldonadony/project-companion), using Lovable.
-
-What I did beyond the cohort:
-
-- **Custom domain and HTTPS.** I bought `luvable.fyi` and moved the app from HTTP to HTTPS. Previews needed a wildcard certificate, which I set up with cert-manager, Let's Encrypt and DNS validation through Porkbun.
-- **Fixing what HTTPS broke.** The switch broke several parts of the app, including the pod previews. I updated the preview URLs to use HTTPS and the gateway to accept requests from the new HTTPS address.
-- **AI response errors.** I fixed the 403 errors that interrupted AI responses by passing the user's identity to background threads.
-- **Frontend setup.** I added the frontend's production Docker setup and connected it to this API.
